@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { KeyboardEvent, PointerEvent, WheelEvent } from 'react'
 import type { FilledSlot, PrintTemplate, SlotTransform } from '../../types/selfBooth'
 import { photoFocus } from '../../features/photos/faceFocus'
-import { clampOffset, clampScale, createSlotTransform, effectivePrintDpi, focusTransform, MAX_SLOT_SCALE, minSlotScale, normalizeRotation, pinchTransform, PRINT_WARNING_DPI, rubberBand, SLOT_SCALE_STEP, snapRotation, zoomAround, type Size } from '../../features/photos/slotTransform'
+import { clampOffset, clampScale, createSlotTransform, effectivePrintDpi, focusTransform, MAX_SLOT_SCALE, minSlotScale, normalizeRotation, pinchTransform, placePhoto, PRINT_WARNING_DPI, rubberBand, SLOT_SCALE_STEP, snapRotation, zoomAround, type PhotoPlacement, type Size } from '../../features/photos/slotTransform'
 import { photoSlotBackingColor } from '../../features/photos/photoSlotBacking'
 import { Icon, type IconName } from '../ui/Icon'
 import { slotPhotoStyle } from '../../features/photos/slotPhotoStyle'
@@ -34,7 +34,7 @@ interface SlotEditorProps {
   onRemove: (index: number, edits: Record<number, SlotTransform>) => void
 }
 
-interface Gesture { pointers: Map<number, { x: number; y: number }>; origin: SlotTransform; startMid: { x: number; y: number }; startDistance: number; startAngle: number; moved: boolean }
+interface Gesture { pointers: Map<number, { x: number; y: number }>; rect: DOMRect; origin: SlotTransform; startMid: { x: number; y: number }; startDistance: number; startAngle: number; moved: boolean }
 
 function ToolButton({ label, icon, onClick, pressed, disabled, busy }: { label: string; icon: IconName; onClick: () => void; pressed?: boolean; disabled?: boolean; busy?: boolean }) {
   return <button aria-pressed={pressed} className={`cs-press flex min-h-[52px] min-w-0 flex-col items-center justify-center gap-1 rounded-[14px] px-0.5 text-[10.5px] font-bold leading-tight disabled:opacity-40 ${pressed ? 'cs-led text-white' : 'bg-white/10 text-white'}`} disabled={disabled} onClick={onClick} type="button"><Icon className="size-[18px]" name={icon} /><span>{busy ? 'Đang tìm…' : label}</span></button>
@@ -49,8 +49,10 @@ const twist = (points: Array<{ x: number; y: number }>) => points.length > 1 ? M
 /**
  * Chỉnh ô (NC-02): one slot as large as the screen allows. Drag, pinch (the photo point under the
  * fingers stays put), double-tap 1× ↔ 2×, wheel, slider, −/+ and arrow keys. The photo always
- * covers the slot. Live movement writes CSS straight to the image inside requestAnimationFrame;
- * React state only changes when a gesture ends.
+ * covers the slot. Live movement (drag, pinch, twist, wheel) only changes the image's CSS
+ * `transform`, written inside requestAnimationFrame: the GPU moves the already-drawn photo, with no
+ * layout or re-draw, so it follows the fingers on Android and iPhone Safari. The image's real
+ * size and position are written once when the gesture ends, and React state changes then too.
  */
 export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frameName, templateDpi, allBwEnabled, onDone, onCancel, onReplace, onRemove }: SlotEditorProps) {
   const filledIndices = useMemo(() => slots.map((slot, index) => slot ? index : -1).filter((index) => index >= 0), [slots])
@@ -73,6 +75,8 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
   const frame = useRef<number | null>(null)
   const lastTap = useRef({ at: 0, x: 0, y: 0 })
   const wheelCommit = useRef<number | null>(null)
+  /** Placement the image's layout (left/top/width/height) currently shows; live frames are relative to it. */
+  const base = useRef<PhotoPlacement | null>(null)
 
   // Slot switched or saved transform changed (commit, Đặt lại): the live copy follows.
   useEffect(() => { live.current = savedTransform }, [savedTransform])
@@ -109,24 +113,51 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
     setEdits((current) => ({ ...current, [index]: { photoId: slot.photo.id, transform: next } }))
   }, [index, photo, slot, slotUnits])
 
-  /** Writes the live transform to the image without a React render. */
+  /** Writes a transform as the image's real layout (one layout pass); `animate` eases into it. */
   const paint = useCallback((transform: SlotTransform, animate = false) => {
     const element = image.current
     if (!element || !photo) return
+    base.current = null
+    element.style.willChange = ''
     element.style.transition = animate ? 'left .18s ease-out, top .18s ease-out, width .18s ease-out, height .18s ease-out' : ''
     Object.assign(element.style, slotPhotoStyle(transform, photo, slotUnits))
   }, [photo, slotUnits])
 
+  /** One live frame: only the CSS transform changes, relative to the layout the image already has. */
+  const paintLive = useCallback((transform: SlotTransform) => {
+    const element = image.current
+    if (!element || !photo || !windowSize) return
+    if (!base.current) {
+      base.current = placePhoto(live.current, photo, slotUnits)
+      element.style.transition = ''
+      element.style.willChange = 'transform'
+    }
+    const from = base.current
+    const to = placePhoto(transform, photo, slotUnits)
+    const pixels = windowSize.width / slotUnits.width
+    element.style.transform = `translate(${(to.centerX - from.centerX) * pixels}px, ${(to.centerY - from.centerY) * pixels}px) translate(-50%, -50%) rotate(${to.rotation}deg) scale(${to.width / from.width}) scaleX(${to.flipX ? -1 : 1})`
+  }, [photo, slotUnits, windowSize])
+
+  /** Ends live frames: the image's layout takes the live transform (no animation), ready for an eased settle. */
+  const bake = () => {
+    if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
+    if (wheelCommit.current !== null) { clearTimeout(wheelCommit.current); wheelCommit.current = null }
+    if (!base.current) return
+    paint(live.current)
+    void image.current?.offsetWidth
+  }
+
   const schedule = (transform: SlotTransform) => {
+    // First frame of a gesture: remember the layout the image has now (= live.current) before it moves.
+    if (!base.current) paintLive(live.current)
     live.current = transform
-    if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; paint(live.current) })
+    if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; paintLive(live.current) })
   }
 
   const dismissHint = () => { if (!hintSeen) { setHintSeen(true); writeHintSeen() } }
 
   // Pointer positions relative to the window centre, in window pixels (= slot units for the maths).
-  const local = (event: { clientX: number; clientY: number }) => {
-    const rect = area.current!.getBoundingClientRect()
+  const local = (event: { clientX: number; clientY: number }, rect = gesture.current?.rect ?? area.current!.getBoundingClientRect()) => {
     return { x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 }
   }
   const windowSlot = () => windowSize ?? slotUnits
@@ -145,7 +176,10 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
     if (!photo || !slot) return
     dismissHint()
     event.currentTarget.setPointerCapture(event.pointerId)
-    if (!gesture.current) gesture.current = { pointers: new Map(), origin: live.current, startMid: { x: 0, y: 0 }, startDistance: 0, startAngle: 0, moved: false }
+    if (!gesture.current) {
+      if (wheelCommit.current !== null) { bake(); commit(live.current) }
+      gesture.current = { pointers: new Map(), rect: area.current!.getBoundingClientRect(), origin: live.current, startMid: { x: 0, y: 0 }, startDistance: 0, startAngle: 0, moved: false }
+    }
     gesture.current.pointers.set(event.pointerId, local(event))
     restartGesture()
     setDragging(true)
@@ -179,7 +213,7 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
     if (current.pointers.size) { restartGesture(); return }
     gesture.current = null
     setDragging(false)
-    if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
+    bake()
     if (!photo) return
     const box = windowSlot()
     if (wasTap) {
@@ -204,7 +238,7 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
     const next = zoomAround(live.current, live.current.scale * Math.exp(-event.deltaY * 0.002), local(event), photo, windowSlot())
     schedule(next)
     if (wheelCommit.current !== null) clearTimeout(wheelCommit.current)
-    wheelCommit.current = window.setTimeout(() => { wheelCommit.current = null; commit(live.current) }, 160)
+    wheelCommit.current = window.setTimeout(() => { wheelCommit.current = null; bake(); commit(live.current) }, 160)
   }
 
   const setScale = (scale: number) => {
@@ -239,7 +273,7 @@ export function SlotEditor({ template, backgroundUrl, slots, initialIndex, frame
   }
   const update = (change: Partial<SlotTransform>) => { const next = { ...live.current, ...change }; commit(next) }
   const reset = () => commit(createSlotTransform(allBwEnabled || savedTransform.grayscale))
-  const switchTo = (next: number) => { if (next !== index && slots[next]) { setIndex(next); setDragging(false); gesture.current = null } }
+  const switchTo = (next: number) => { if (next !== index && slots[next]) { bake(); setIndex(next); setDragging(false); gesture.current = null } }
   const position = filledIndices.indexOf(index)
   const previous = position > 0 ? filledIndices[position - 1] : undefined
   const following = position >= 0 && position < filledIndices.length - 1 ? filledIndices[position + 1] : undefined

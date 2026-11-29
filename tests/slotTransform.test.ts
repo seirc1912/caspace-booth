@@ -95,7 +95,14 @@ test('print-quality warning: dpi falls as the customer zooms; threshold is a 150
 
 test('Chỉnh ô: Pointer Events + rAF, touch-action none, Safari pinch blocked, Huỷ/Đặt lại/Xong, a11y', () => {
   const editor = readFileSync('client/src/components/editor/SlotEditor.tsx', 'utf8')
-  assert.match(editor, /requestAnimationFrame\(\(\) => \{ frame\.current = null; paint\(live\.current\) \}\)/, 'live CSS in rAF, no React render per move')
+  assert.match(editor, /requestAnimationFrame\(\(\) => \{ frame\.current = null; paintLive\(live\.current\) \}\)/, 'live CSS in rAF, no React render per move')
+  // Smooth zoom on phones: live frames change only the GPU transform, never layout (left/top/width/height).
+  const live = editor.slice(editor.indexOf('const paintLive'), editor.indexOf('const bake'))
+  assert.match(live, /element\.style\.transform = `translate\(/)
+  assert.match(live, /willChange = 'transform'/)
+  assert.doesNotMatch(live, /slotPhotoStyle|style\.(width|height|left|top)/)
+  assert.match(editor, /rect: area\.current!\.getBoundingClientRect\(\)/, 'window rect read once per gesture, not per move')
+  assert.match(editor, /setDragging\(false\)\n    bake\(\)/, 'layout written once when the fingers lift')
   assert.match(editor, /touch-none/)
   assert.match(editor, /addEventListener\('gesturestart', block\)/)
   assert.match(editor, /onClick=\{onCancel\} type="button">Huỷ/)
