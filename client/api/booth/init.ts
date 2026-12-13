@@ -1,5 +1,5 @@
 import { BOOTH_UPLOAD_IP_LIMIT, enforceBoothUploadLimit, requireBooth } from '../_lib/boothAuth.js'
-import { createBoothCompletionToken, parseBoothUploadMetadata, prepareBoothUpload } from '../_lib/boothPaths.js'
+import { createBoothCompletionToken, parseBoothFailureReport, parseBoothUploadMetadata, prepareBoothUpload } from '../_lib/boothPaths.js'
 import { readJsonBody, sendApiError, setPrivateResponse, type ApiRequest, type ApiResponse } from '../_lib/http.js'
 import { enforceRateLimit } from '../_lib/rateLimit.js'
 import { loadSupabaseStorageEnvironment, SupabasePhotoUploadService } from '../_lib/supabaseStorage.js'
@@ -17,7 +17,11 @@ export default async function handler(request: ApiRequest, response: ApiResponse
     enforceRateLimit(request, BOOTH_UPLOAD_IP_LIMIT)
     boothId = requireBooth(request).boothId
     enforceBoothUploadLimit(boothId)
-    const metadata = parseBoothUploadMetadata(readJsonBody(request))
+    const body = readJsonBody(request)
+    const metadata = parseBoothUploadMetadata(body)
+    // The PUT goes straight from the booth PC to Supabase, so its failures are only visible here.
+    const lastFailure = parseBoothFailureReport((body as { lastFailure?: unknown }).lastFailure)
+    if (lastFailure) console.warn('[booth-upload:failure]', { stage: 'transfer', boothId, variant: metadata.variant, ...lastFailure })
     const environment = loadSupabaseStorageEnvironment()
     const result = await prepareBoothUpload(new SupabasePhotoUploadService(environment), metadata)
     const completionToken = createBoothCompletionToken(environment.serviceRoleKey, boothId, result.objectPath, metadata.sha256, metadata.size)

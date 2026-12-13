@@ -346,3 +346,69 @@ test('1.1.3: the original PUT is timed and the status page shows the recent uplo
   assert.match(html, /2 ảnh gần nhất: ảnh gốc mất trung bình <b>2,0 giây<\/b> \(12,0 Mbps mỗi ảnh\), cả ảnh 3,5 giây · gửi 4 ảnh cùng lúc/)
   assert.match(renderStatusPage({ boothId: 'b', watchRoot: 'r', apiBaseUrl: 'a', pending: 0, uploaded: 0, lastError: null, unrecognized: [], failures: [] }), /Chưa gửi ảnh nào/)
 })
+
+test('1.1.5: a failed storage PUT says why (network code or storage status) and how long it took', async () => {
+  const storageFails = (respond: () => Promise<Response>) => {
+    const { api, calls } = fakeApi()
+    const inner = api.fetchImpl
+    return { calls, api: { ...api, fetchImpl: (async (url: string, init?: RequestInit) => String(url) === 'http://storage/upload' ? respond() : inner(url, init)) as typeof fetch } }
+  }
+  const dns = storageFails(async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) }) })
+  const error = await uploadExport({ api: dns.api, phone: '0947860616', filePath: '/p/a.jpg', bytes: jpeg, makeThumbnail: async () => jpeg }).catch((reason) => reason)
+  assert.ok(error instanceof AgentUploadError)
+  assert.equal(error.retryable, true)
+  assert.equal(error.failure?.code, 'NETWORK_ENOTFOUND')
+  assert.equal(error.failure?.status, 0)
+  assert.ok((error.failure?.ms ?? -1) >= 0)
+  assert.match(error.message, /ENOTFOUND/)
+  assert.ok(!dns.calls.some((call) => call.url.endsWith('/complete')))
+
+  const timeout = storageFails(async () => { throw new DOMException('timed out', 'TimeoutError') })
+  assert.equal((await uploadExport({ api: timeout.api, phone: '0947860616', filePath: '/p/a.jpg', bytes: jpeg, makeThumbnail: async () => jpeg }).catch((reason) => reason)).failure?.code, 'NETWORK_TIMEOUT')
+
+  const rejected = storageFails(async () => Response.json({ statusCode: '403', error: 'Unauthorized', message: 'new row violates…' }, { status: 403 }))
+  const storageError = await uploadExport({ api: rejected.api, phone: '0947860616', filePath: '/p/a.jpg', bytes: jpeg, makeThumbnail: async () => jpeg }).catch((reason) => reason)
+  assert.deepEqual({ code: storageError.failure?.code, status: storageError.failure?.status }, { code: 'STORAGE_403_Unauthorized', status: 403 })
+
+  const apiDown = fakeApi({ failFirst: 1 })
+  assert.equal((await uploadExport({ api: apiDown.api, phone: '0947860616', filePath: '/p/a.jpg', bytes: jpeg, makeThumbnail: async () => jpeg }).catch((reason) => reason)).failure, undefined, 'only storage PUT failures are reported')
+})
+
+test('1.1.5: the next init carries the previous PUT failure so the server log shows why', async () => {
+  let putFailures = 2
+  const { api, calls } = fakeApi()
+  const inner = api.fetchImpl
+  const flaky = { ...api, fetchImpl: (async (url: string, init?: RequestInit) => {
+    if (String(url) === 'http://storage/upload' && putFailures-- > 0) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })
+    return inner(url, init)
+  }) as typeof fetch }
+  const queue = new UploadQueue({ api: flaky, state: tempState(), ...fileDeps })
+  queue.enqueue(job)
+  await queue.idle()
+  assert.equal(queue.uploadedCount, 1)
+  const originalInits = calls.filter((call) => call.url.endsWith('/init') && call.body!.variant === 'original').map((call) => call.body!.lastFailure as Record<string, unknown> | undefined)
+  assert.equal(originalInits.length, 3)
+  assert.equal(originalInits[0], undefined, 'first try has nothing to report')
+  assert.deepEqual([originalInits[1]?.code, originalInits[1]?.attempt, originalInits[2]?.attempt], ['NETWORK_ECONNRESET', 1, 2])
+  assert.ok(!calls.some((call) => call.url.endsWith('/init') && call.body!.variant !== 'original' && call.body!.lastFailure), 'reported once, on the original')
+})
+
+test('1.1.5: a failed thumbnail PUT is reported as the thumbnail, and a failure is reported only once', async () => {
+  let puts = 0
+  let apiDownOnce = false
+  const { api, calls } = fakeApi()
+  const inner = api.fetchImpl
+  const flaky = { ...api, fetchImpl: (async (url: string, init?: RequestInit) => {
+    // PUT #2 (the thumbnail of attempt 1) fails; attempt 2 reports it, then dies at /complete (API down).
+    if (String(url) === 'http://storage/upload' && ++puts === 2) { apiDownOnce = true; throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }) }
+    if (String(url).endsWith('/complete') && apiDownOnce && puts >= 3) { apiDownOnce = false; throw new TypeError('fetch failed') }
+    return inner(url, init)
+  }) as typeof fetch }
+  const queue = new UploadQueue({ api: flaky, state: tempState(), ...fileDeps })
+  queue.enqueue(job)
+  await queue.idle()
+  assert.equal(queue.uploadedCount, 1)
+  const reports = calls.filter((call) => call.url.endsWith('/init') && call.body!.lastFailure).map((call) => call.body!.lastFailure as Record<string, unknown>)
+  assert.equal(reports.length, 1, 'sent with attempt 2 only; attempt 3 (after the API failure) does not repeat it')
+  assert.deepEqual([reports[0]!.code, reports[0]!.variant], ['NETWORK_ECONNRESET', 'thumbnail'])
+})

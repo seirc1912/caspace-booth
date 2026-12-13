@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { waitUntilStable } from './stableFile.ts'
 import { StateStore } from './stateStore.ts'
 import { MAX_CONCURRENCY } from './config.ts'
-import { AgentUploadError, uploadExport, type BoothApi, type TransferTiming } from './uploader.ts'
+import { AgentUploadError, uploadExport, type BoothApi, type TransferFailure, type TransferTiming } from './uploader.ts'
 
 export interface QueueJob { filePath: string; phone: string; sessionFolder: string }
 export interface QueueDeps {
@@ -70,6 +70,7 @@ export class UploadQueue {
     const upload = this.deps.upload ?? uploadExport
     const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
     let permanentFailures = 0
+    let lastFailure: (TransferFailure & { attempt: number }) | undefined
     for (let attempt = 1; ; attempt += 1) {
       try {
         await waitStable(job.filePath)
@@ -78,7 +79,7 @@ export class UploadQueue {
         if (state.has(key)) return
         const bytes = await readImpl(job.filePath)
         const startedAt = performance.now()
-        const result = await upload({ api, phone: job.phone, filePath: job.filePath, bytes, makeThumbnail, makePreview })
+        const result = await upload({ api, phone: job.phone, filePath: job.filePath, bytes, makeThumbnail, makePreview, lastFailure })
         state.mark(key, result.objectPath)
         this.uploadedCount += 1
         this.deps.onEvent?.({ type: 'uploaded', job, alreadyUploaded: result.alreadyUploaded, transfer: result.transfer ?? null, durationMs: Math.round(performance.now() - startedAt) })
@@ -86,6 +87,9 @@ export class UploadQueue {
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const retryable = !(error instanceof AgentUploadError) || error.retryable
+        // Only the attempt just before is reported: a later failure elsewhere (API down) must not
+        // send the same PUT failure again and log it twice.
+        lastFailure = error instanceof AgentUploadError && error.failure ? { ...error.failure, attempt } : undefined
         if (!retryable && ++permanentFailures >= MAX_PERMANENT_ATTEMPTS) {
           this.failures.set(job.filePath, reason)
           this.deps.onEvent?.({ type: 'failed', job, reason })

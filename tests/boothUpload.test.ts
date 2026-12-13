@@ -157,3 +157,20 @@ test('booth upload budget is per booth PC: 4 booths behind one shop IP do not th
   const { BOOTH_UPLOAD_IP_LIMIT } = await import('../client/api/_lib/boothAuth.ts')
   assert.ok(BOOTH_UPLOAD_IP_LIMIT.limit >= 4 * BOOTH_UPLOAD_PER_BOOTH.limit, 'the shared IP ceiling never throttles 4 booths at full speed')
 })
+
+test('booth init logs the previous PUT failure from an allow-list only (no phone, path or free text)', async () => {
+  const { parseBoothFailureReport } = await import('../client/api/_lib/boothPaths.ts')
+  assert.equal(parseBoothFailureReport(undefined), null)
+  assert.equal(parseBoothFailureReport({}), null)
+  assert.deepEqual(parseBoothFailureReport({ code: 'NETWORK_ENOTFOUND', status: 0, ms: 1234.4, attempt: 3 }), { code: 'NETWORK_ENOTFOUND', status: 0, durationMs: 1234, attempt: 3 })
+  assert.equal(parseBoothFailureReport({ code: 'STORAGE_403_Unauthorized', status: 403, ms: 80, attempt: 1 })?.code, 'STORAGE_403_Unauthorized')
+  for (const bad of [{ code: '0947860616/_booth/a.jpg', status: 0, ms: 1, attempt: 1 }, { code: 'X'.repeat(81), status: 0, ms: 1, attempt: 1 }, { code: 'NETWORK_X', status: 700, ms: 1, attempt: 1 }, { code: 'NETWORK_X', status: 0, ms: -1, attempt: 1 }, { code: 'NETWORK_X', status: 0, ms: 1, attempt: 0 }]) {
+    assert.equal(parseBoothFailureReport(bad), null, JSON.stringify(bad))
+  }
+  assert.equal(parseBoothFailureReport({ code: 'NETWORK_0947860616', status: 0, ms: 1, attempt: 1 }), null, 'a phone-length digit run is never logged')
+  assert.equal(parseBoothFailureReport({ code: 'NETWORK_ENOTFOUND', status: 0, ms: 1, attempt: 1, variant: 'thumbnail' })?.variant, 'thumbnail')
+  assert.equal(parseBoothFailureReport({ code: 'NETWORK_ENOTFOUND', status: 0, ms: 1, attempt: 1, variant: '0947860616' })?.variant, undefined)
+  const source = readFileSync('client/api/booth/init.ts', 'utf8')
+  assert.match(source, /parseBoothFailureReport\(/)
+  assert.match(source, /\[booth-upload:failure\]/)
+})

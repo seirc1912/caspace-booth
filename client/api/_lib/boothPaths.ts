@@ -79,6 +79,26 @@ export function parseBoothUploadMetadata(value: unknown): BoothUploadMetadata {
   return { filename, mimeType: 'image/jpeg', phone, prefix, requestId: `booth-${sha256.slice(0, 16)}`, sha256, size, variant, originalPath }
 }
 
+/**
+ * The booth PC's report of why its previous storage PUT of this file failed (sent with the next
+ * init). Allow-listed: a short code such as NETWORK_ENOTFOUND or STORAGE_403_Unauthorized, the
+ * HTTP status, how long the PUT ran, which attempt it was and which copy (original / thumbnail /
+ * preview) failed. Anything else → null (not logged).
+ */
+export function parseBoothFailureReport(value: unknown) {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  // No run of 9+ digits: a phone number must never reach the log, even from a misbehaving PC.
+  const code = typeof record.code === 'string' && /^(NETWORK|STORAGE)_[A-Za-z0-9_]{1,70}$/.test(record.code) && !/\d{9,}/.test(record.code) ? record.code : null
+  const status = Number.isInteger(record.status) && Number(record.status) >= 0 && Number(record.status) <= 599 ? Number(record.status) : null
+  const ms = Number(record.ms)
+  const durationMs = Number.isFinite(ms) && ms >= 0 && ms <= 30 * 60_000 ? Math.round(ms) : null
+  const attempt = Number.isInteger(record.attempt) && Number(record.attempt) >= 1 && Number(record.attempt) <= 100_000 ? Number(record.attempt) : null
+  if (!code || status === null || durationMs === null || attempt === null) return null
+  const variant = record.variant === 'original' || record.variant === 'thumbnail' || record.variant === 'preview' ? record.variant : undefined
+  return variant ? { code, status, durationMs, attempt, variant } : { code, status, durationMs, attempt }
+}
+
 export interface BoothCompletion extends BoothUploadMetadata { objectPath: string; completionToken: string }
 
 export function parseBoothCompletion(value: unknown): BoothCompletion {
