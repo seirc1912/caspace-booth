@@ -21,12 +21,12 @@ Theo cách ghi của [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/). D
 ### App phòng chụp 1.1.5
 
 #### Thêm
-- Ảnh không lên được kho (Supabase Storage) thì app ghi lại lý do và gửi kèm lần thử lại. Ví dụ: `NETWORK_ENOTFOUND` (mạng hoặc DNS chặn), `NETWORK_TIMEOUT` (mạng quá chậm), `STORAGE_403_…` (kho từ chối). Dòng `[retry]` trong `agent.log` cũng ghi rõ lý do thay vì chỉ ghi `NETWORK`.
+- Ảnh không lên được kho (Supabase Storage) thì app ghi lại lý do và gửi kèm lần thử lại. Ví dụ: `NETWORK_ENOTFOUND` (mạng hoặc DNS chặn), `NETWORK_TIMEOUT` (mạng quá chậm), `STORAGE_403_…` (kho từ chối). Dòng `[retry]` trong `agent.log` cũng ghi rõ lý do thay vì chỉ ghi `NETWORK`. Mỗi lỗi chỉ báo một lần, kèm loại ảnh bị lỗi (ảnh gốc, ảnh thu nhỏ hay ảnh xem trước).
 
 ### Web
 
 #### Thêm
-- `/api/booth/init` ghi lý do lỗi do máy phòng chụp gửi lên vào nhật ký Vercel, dòng `[booth-upload:failure]`. Nhật ký chỉ có mã phòng, mã lỗi, mã HTTP, thời gian và số lần thử; không có số điện thoại hay đường dẫn ảnh. Lý do: ngày 13/12/2026, booth-2 xin được link gửi ảnh nhưng không đẩy được ảnh lên kho, và máy chủ không thấy được lý do.
+- `/api/booth/init` ghi lý do lỗi do máy phòng chụp gửi lên vào nhật ký Vercel, dòng `[booth-upload:failure]`. Nhật ký chỉ có mã phòng, loại ảnh, mã lỗi, mã HTTP, thời gian và số lần thử; không có số điện thoại hay đường dẫn ảnh (mã lỗi có chuỗi từ 9 chữ số trở lên bị bỏ qua). Lý do: ngày 13/12/2026, booth-2 xin được link gửi ảnh nhưng không đẩy được ảnh lên kho, và máy chủ không thấy được lý do.
 
 ---
 

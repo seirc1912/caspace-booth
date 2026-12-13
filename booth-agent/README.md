@@ -16,6 +16,7 @@ khách nhập số điện thoại là thấy ảnh. Không cần Google Drive h
 - Chỉ gửi ảnh xuất từ ngày 25/11/2026 trở đi; ảnh cũ hơn không bao giờ được gửi (kể cả khi bấm "Gửi lại thư mục").
 - Ảnh phòng chụp trên hệ thống tự xoá sau 6 giờ (thư mục trên máy vẫn giữ nguyên). Khách cần ảnh cũ hơn: gửi link Google Drive, hoặc dùng **"Gửi lại thư mục"** ở trang trạng thái (gõ số điện thoại hoặc tên thư mục; nếu không gửi được, trang ghi rõ lý do).
 - Mỗi máy gửi 8 ảnh cùng lúc (từ bản 1.1.4; 200 ảnh khoảng 5–8 phút). Ô **"Tốc độ gửi"** ở trang trạng thái cho biết ảnh gốc mất bao nhiêu giây và bao nhiêu Mbps (20 ảnh gần nhất): máy nào chậm hẳn so với máy khác là máy đó có vấn đề (mạng, Google Drive, diệt virus).
+- Ảnh không lên được kho (từ bản 1.1.5): lý do được gửi kèm lần thử lại và ghi vào nhật ký máy chủ (Vercel, tìm `booth-upload:failure`), ví dụ `NETWORK_ENOTFOUND` (máy không tìm thấy địa chỉ kho ảnh: mạng/DNS chặn), `NETWORK_TIMEOUT` (mạng quá chậm), `STORAGE_403_…` (kho từ chối). Không cần ra tận máy mới biết lỗi gì.
 
 ## Trang trạng thái
 
